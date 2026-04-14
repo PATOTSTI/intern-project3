@@ -65,6 +65,11 @@ intern-project3/
 │   └── 20251115/               <- date folder, extracted from the log filename
 │       ├── 00870087_20251115.xlsx
 │       └── 00870087_20251115.csv
+├── runtime/                    <- runtime artifacts (non-report outputs)
+│   ├── db/
+│   │   └── atm_reports.db
+│   └── errors/
+│       └── error_YYYYMMDD.jsonl
 ├── main.py
 ├── requirements.txt
 ├── README.md
@@ -75,7 +80,9 @@ intern-project3/
 ```
 
 - **`logs/`** — Copy all your `.jrn` files here before running.
-- **`output/`** — Created automatically.  Inside it, a subfolder named after the date (e.g. `20251115`) is created for each log.  Each date folder contains one `.xlsx` and one `.csv` report.
+- **`output/`** — Created automatically.  Inside it, a subfolder named after the date (e.g. `20251115`) is created for each log.  Each date folder contains one `.xlsx` and one `.csv` report only.
+- **`runtime/db/`** — Default location of the SQLite database (`atm_reports.db`).
+- **`runtime/errors/`** — Structured JSONL error logs.
 
 ---
 
@@ -124,6 +131,15 @@ python main.py logs/00870087_20251115.jrn
 
 The output is still placed in `output/<date>/` automatically.
 
+### Runtime artifact paths
+
+By default, runtime artifacts are written to fixed folders:
+
+- Database: `runtime/db/atm_reports.db`
+- Structured error logs: `runtime/errors/error_YYYYMMDD.jsonl`
+
+If needed, you can still override the database file directly using `--db-path`.
+
 ---
 
 ### What you will see in the terminal
@@ -145,6 +161,24 @@ The output is still placed in `output/<date>/` automatically.
   Done.  1/1 file(s) processed successfully.
   Reports are in:  output/
 ```
+
+---
+
+## 4.1 Run Tests (Phase 5)
+
+The project now includes automated test coverage for database and report flows.
+
+Run all tests from the project root:
+
+```
+python -m unittest discover -s tests -v
+```
+
+Test suite coverage:
+
+- Unit tests for schema initialization and DB insert field mappings
+- Integration test for `parse_jrn -> insert -> query totals`
+- Regression test for Excel/CSV report structure and row counts
 
 ---
 
