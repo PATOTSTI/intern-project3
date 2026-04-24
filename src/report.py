@@ -40,6 +40,7 @@ _LEFT   = Alignment(horizontal="left",   vertical="center", wrap_text=True)
 _TXN_COLS = [
     ("Session No.",         "session_no",          12),
     ("Receipt No.",         "receipt_no",          12),
+    ("Source File",         "source_file",         30),
     ("Date / Time",         "date_time",           22),
     ("ATM ID",              "atm_id",              14),
     ("Seq No.",             "seq_no",              10),
@@ -51,6 +52,8 @@ _TXN_COLS = [
     ("Amt Authorized",      "amt_authorized",      16),
     ("BNET Trace No.",      "bnet_trace_no",       16),
     ("Log Key",             "logkey",              14),
+    ("Dispense Details",    "dispense_details",    24),
+    ("Dispense Breakdown",  "dispense_breakdown",  48),
     ("Error / Note",        "error_note",          40),
     ("Session Start",       "session_start_time",  14),
     ("Session End",         "session_end_time",    14),

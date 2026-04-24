@@ -62,9 +62,12 @@ def init_schema(conn: sqlite3.Connection) -> None:
             file_name TEXT NOT NULL,
             source_path TEXT,
             file_date TEXT,
+            source_format TEXT,
+            atm_vendor TEXT,
             processed_at TEXT NOT NULL,
             status TEXT NOT NULL,
             parser_version TEXT,
+            ingest_version TEXT,
             file_hash TEXT
         );
 
@@ -73,6 +76,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
             log_file_id INTEGER NOT NULL,
             session_no INTEGER NOT NULL,
             receipt_no INTEGER NOT NULL,
+            source_file TEXT,
             date_time TEXT,
             atm_id TEXT,
             seq_no TEXT,
@@ -84,6 +88,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
             amt_authorized REAL,
             bnet_trace_no TEXT,
             logkey TEXT,
+            dispense_details TEXT,
             error_note TEXT,
             session_start_time TEXT,
             session_end_time TEXT,
@@ -119,6 +124,26 @@ def init_schema(conn: sqlite3.Connection) -> None:
         """
     )
 
+    # Backfill schema for existing DB files created before dispense_details existed.
+    tx_cols = {row[1] for row in conn.execute("PRAGMA table_info(transactions)").fetchall()}
+    if "dispense_details" not in tx_cols:
+        conn.execute("ALTER TABLE transactions ADD COLUMN dispense_details TEXT")
+    if "source_file" not in tx_cols:
+        conn.execute("ALTER TABLE transactions ADD COLUMN source_file TEXT")
+
+    # Backfill schema for existing DB files created before log_files metadata columns existed.
+    lf_cols = {row[1] for row in conn.execute("PRAGMA table_info(log_files)").fetchall()}
+    if "source_format" not in lf_cols:
+        conn.execute("ALTER TABLE log_files ADD COLUMN source_format TEXT")
+    if "atm_vendor" not in lf_cols:
+        conn.execute("ALTER TABLE log_files ADD COLUMN atm_vendor TEXT")
+    if "ingest_version" not in lf_cols:
+        conn.execute("ALTER TABLE log_files ADD COLUMN ingest_version TEXT")
+
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_log_files_source_format ON log_files(source_format)"
+    )
+
 
 def compute_file_sha256(file_path: str, chunk_size: int = 1024 * 1024) -> str:
     """Compute SHA-256 hash of a file and return it as a hex string."""
@@ -151,8 +176,11 @@ def insert_log_file(
     file_name: str,
     source_path: str = "",
     file_date: str = "",
+    source_format: str = "",
+    atm_vendor: str = "",
     status: str = "SUCCESS",
     parser_version: str = "1.0",
+    ingest_version: str = "",
     file_hash: str = "",
 ) -> int:
     """Insert one processed log file row and return its generated id."""
@@ -162,20 +190,26 @@ def insert_log_file(
             file_name,
             source_path,
             file_date,
+            source_format,
+            atm_vendor,
             processed_at,
             status,
             parser_version,
+            ingest_version,
             file_hash
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             file_name,
             source_path,
             file_date,
+            source_format,
+            atm_vendor,
             datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
             status,
             parser_version,
+            ingest_version,
             file_hash,
         ),
     )
@@ -187,6 +221,7 @@ def _txn_values(log_file_id: int, tx: TransactionRecord) -> tuple:
         log_file_id,
         tx.session_no,
         tx.receipt_no,
+        tx.source_file,
         tx.date_time,
         tx.atm_id,
         tx.seq_no,
@@ -198,6 +233,7 @@ def _txn_values(log_file_id: int, tx: TransactionRecord) -> tuple:
         tx.amt_authorized,
         tx.bnet_trace_no,
         tx.logkey,
+        tx.dispense_details,
         tx.error_note,
         tx.session_start_time,
         tx.session_end_time,
@@ -218,6 +254,7 @@ def insert_transactions(
             log_file_id,
             session_no,
             receipt_no,
+            source_file,
             date_time,
             atm_id,
             seq_no,
@@ -229,11 +266,12 @@ def insert_transactions(
             amt_authorized,
             bnet_trace_no,
             logkey,
+            dispense_details,
             error_note,
             session_start_time,
             session_end_time
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """
 
     values = [_txn_values(log_file_id, tx) for tx in transactions]

@@ -15,7 +15,7 @@ from src.db import (
     insert_log_file,
     insert_transactions,
 )
-from src.parser import parse_jrn
+from src.parser import detect_log_format, parse_log
 from src.report import generate_csv, generate_report
 
 # ── Project paths ─────────────────────────────────────────────────────────────
@@ -27,6 +27,7 @@ RUNTIME_DIR = os.path.join(_ROOT, "runtime")
 ERROR_LOGS_DIR = os.path.join(RUNTIME_DIR, "errors")
 DB_DIR = os.path.join(RUNTIME_DIR, "db")
 DEFAULT_DB_PATH = os.path.join(DB_DIR, "atm_reports.db")
+INGEST_VERSION = "2.0"
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -40,12 +41,12 @@ def _parse_args() -> argparse.Namespace:
       - report-only: write Excel/CSV only
     """
     parser = argparse.ArgumentParser(
-        description="Parse ATM .jrn logs and generate outputs."
+        description="Parse ATM logs (.jrn and NCR .txt) and generate outputs."
     )
     parser.add_argument(
         "input_path",
         nargs="?",
-        help="Optional direct path to one .jrn file.",
+        help="Optional direct path to one supported ATM log file.",
     )
     parser.add_argument(
         "--output-mode",
@@ -79,27 +80,68 @@ def _extract_date(filename: str) -> str:
     """Pull the date string from a filename.
 
     Strategy (in order):
-      1. 8-digit block that follows an underscore  →  '00870087_20251115' gives '20251115'
-      2. Any 8-digit block that looks like a year   →  starts with '19' or '20'
-      3. Fall back to today's date in YYYYMMDD format
+      1. Any underscore-delimited token in YYYYMMDD format.
+      2. Any underscore-delimited token in DDMMYYYY format (converted to YYYYMMDD).
+      3. Any 8-digit block in the filename that matches YYYYMMDD.
+      4. Any 8-digit block in the filename that matches DDMMYYYY (converted).
+      5. Fall back to today's date in YYYYMMDD format.
 
     Example: '00870087_20251115.jrn'  →  '20251115'
+    Example: 'NCR_05470547_15112025.txt'  →  '20251115'
     """
+    from datetime import date
+
+    def _is_valid_ymd(token: str) -> bool:
+        if len(token) != 8 or not token.isdigit():
+            return False
+        year = int(token[:4])
+        month = int(token[4:6])
+        day = int(token[6:8])
+        if year < 1900 or year > 2100:
+            return False
+        try:
+            date(year, month, day)
+        except ValueError:
+            return False
+        return True
+
+    def _dmy_to_ymd(token: str) -> str:
+        if len(token) != 8 or not token.isdigit():
+            return ""
+        day = int(token[:2])
+        month = int(token[2:4])
+        year = int(token[4:8])
+        if year < 1900 or year > 2100:
+            return ""
+        try:
+            date(year, month, day)
+        except ValueError:
+            return ""
+        return f"{year:04d}{month:02d}{day:02d}"
+
     base = os.path.splitext(os.path.basename(filename))[0]
 
-    # Preferred: 8 digits immediately after an underscore
-    m = re.search(r"_(\d{8})(?:_|$)", base)
-    if not m:
-        m = re.search(r"_(\d{8})", base)
+    # 1-2) First pass: underscore-delimited tokens are least ambiguous.
+    tokens = [t for t in base.split("_") if t]
+    for token in tokens:
+        if _is_valid_ymd(token):
+            return token
+    for token in tokens:
+        converted = _dmy_to_ymd(token)
+        if converted:
+            return converted
 
-    # Fallback: any 8-digit group that starts with a plausible year
-    if not m:
-        m = re.search(r"((?:19|20)\d{6})", base)
+    # 3-4) Fallback: any 8-digit block in the filename.
+    for m in re.finditer(r"(\d{8})", base):
+        candidate = m.group(1)
+        if _is_valid_ymd(candidate):
+            return candidate
+    for m in re.finditer(r"(\d{8})", base):
+        candidate = m.group(1)
+        converted = _dmy_to_ymd(candidate)
+        if converted:
+            return converted
 
-    if m:
-        return m.group(1)
-
-    from datetime import date
     return date.today().strftime("%Y%m%d")
 
 
@@ -151,30 +193,33 @@ def _write_error_log(
 # ── Interactive file picker ───────────────────────────────────────────────────
 
 def _pick_files() -> list:
-    """Scan LOGS_DIR for .jrn files and let the user choose which to process.
+    """Scan LOGS_DIR for supported log files and let user choose.
 
     Returns a list of absolute file paths selected by the user.
     """
     os.makedirs(LOGS_DIR, exist_ok=True)
 
-    jrn_files = sorted(
-        f for f in os.listdir(LOGS_DIR) if f.lower().endswith(".jrn")
+    log_files = sorted(
+        f
+        for f in os.listdir(LOGS_DIR)
+        if f.lower().endswith((".jrn", ".txt"))
     )
 
-    if not jrn_files:
-        print(f"\n  No .jrn files found in:  {LOGS_DIR}")
-        print("  Please copy your ATM journal log files into the 'logs/' folder")
+    if not log_files:
+        print(f"\n  No supported log files found in:  {LOGS_DIR}")
+        print("  Supported extensions: .jrn, .txt")
         print("  and run the program again.\n")
         sys.exit(0)
 
     print("\n  +---------------------------------------------------------+")
-    print("  |           ATM JRN Excel Reporter                       |")
+    print("  |         ATM Log Reporter (.jrn + NCR .txt)            |")
     print("  +---------------------------------------------------------+")
     print(f"\n  Log files found in  logs/\n")
 
-    for i, fname in enumerate(jrn_files, start=1):
+    for i, fname in enumerate(log_files, start=1):
         size_kb = os.path.getsize(os.path.join(LOGS_DIR, fname)) // 1024
-        print(f"    [{i}]  {fname}  ({size_kb:,} KB)")
+        fmt = "NCR" if detect_log_format(os.path.join(LOGS_DIR, fname)) == "ncr" else "JRN"
+        print(f"    [{i}]  {fname}  ({size_kb:,} KB)  [{fmt}]")
 
     print()
     print("  Options:")
@@ -191,18 +236,18 @@ def _pick_files() -> list:
             sys.exit(0)
 
         if raw in ("all", "a"):
-            return [os.path.join(LOGS_DIR, f) for f in jrn_files]
+            return [os.path.join(LOGS_DIR, f) for f in log_files]
 
         try:
             indices = [int(x.strip()) for x in raw.split(",") if x.strip()]
             selected = []
             valid = True
             for idx in indices:
-                if 1 <= idx <= len(jrn_files):
-                    selected.append(os.path.join(LOGS_DIR, jrn_files[idx - 1]))
+                if 1 <= idx <= len(log_files):
+                    selected.append(os.path.join(LOGS_DIR, log_files[idx - 1]))
                 else:
                     print(f"\n  [!] '{idx}' is out of range. "
-                          f"Please enter numbers between 1 and {len(jrn_files)}.\n")
+                          f"Please enter numbers between 1 and {len(log_files)}.\n")
                     valid = False
                     break
             if valid and selected:
@@ -223,7 +268,7 @@ def _pick_files() -> list:
 # ── Single-file pipeline ──────────────────────────────────────────────────────
 
 def _process_file(input_path: str, output_mode: str, error_logs_dir: str, conn=None) -> dict:
-    """Parse one .jrn file and generate selected outputs.
+    """Parse one supported ATM log and generate selected outputs.
 
     Returns a per-file reconciliation dictionary.
     """
@@ -242,9 +287,11 @@ def _process_file(input_path: str, output_mode: str, error_logs_dir: str, conn=N
     }
 
     xlsx_path, csv_path = _build_output_paths(input_path) if reports_enabled else ("", "")
+    log_format = detect_log_format(input_path)
 
     print(f"\n  ---------------------------------------------------------")
     print(f"  File   : {log_filename}")
+    print(f"  Format : {log_format.upper()}")
     if reports_enabled:
         print(f"  Excel  : {os.path.relpath(xlsx_path, _ROOT)}")
         print(f"  CSV    : {os.path.relpath(csv_path,  _ROOT)}")
@@ -255,7 +302,7 @@ def _process_file(input_path: str, output_mode: str, error_logs_dir: str, conn=N
     # Parse
     print("  Parsing log file ...    ", end="", flush=True)
     try:
-        transactions, events = parse_jrn(input_path)
+        transactions, events = parse_log(input_path)
     except Exception as exc:
         print("FAILED")
         print(f"  [ERROR] {exc}")
@@ -269,6 +316,10 @@ def _process_file(input_path: str, output_mode: str, error_logs_dir: str, conn=N
         )
         return result
     print("done.")
+
+    # Stamp each transaction with its originating source filename.
+    for tx in transactions:
+        tx.source_file = log_filename
 
     result["parsed_tx"] = len(transactions)
     result["parsed_evt"] = len(events)
@@ -303,7 +354,10 @@ def _process_file(input_path: str, output_mode: str, error_logs_dir: str, conn=N
                     file_name=log_filename,
                     source_path=input_path,
                     file_date=_extract_date(input_path),
+                    source_format=log_format.upper(),
+                    atm_vendor=log_format.upper(),
                     status="SUCCESS",
+                    ingest_version=INGEST_VERSION,
                     file_hash=file_hash,
                 )
                 tx_count = insert_transactions(conn, log_file_id, transactions)
